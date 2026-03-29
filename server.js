@@ -10,22 +10,154 @@ const PORT = process.env.PORT || 3000;
 const app = next({ dev });
 const handle = app.getRequestHandler();
 
-// ── Role data (mirrored from src/lib) ──────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+// ROLE REGISTRY  (mirrors src/lib/roles.ts — keep in sync)
+// ═══════════════════════════════════════════════════════════════════════
+// Adding a new role = add an entry here + in src/lib/roles.ts.
+// The engine reads nightAction.type, priority, blockable, etc.
+// No switch/case on role names anywhere in game logic.
+// ═══════════════════════════════════════════════════════════════════════
 
 const ROLES = {
-  Townsperson: { alignment: 'Town', hasNightAction: false },
-  Mafia: { alignment: 'Mafia', hasNightAction: true },
-  Doctor: { alignment: 'Town', hasNightAction: true },
-  Detective: { alignment: 'Town', hasNightAction: true },
-  Godfather: { alignment: 'Mafia', hasNightAction: true },
-  Vigilante: { alignment: 'Town', hasNightAction: true },
-  Jester: { alignment: 'Independent', hasNightAction: false },
-  Escort: { alignment: 'Town', hasNightAction: true },
-  'Serial Killer': { alignment: 'Independent', hasNightAction: true },
-  Witch: { alignment: 'Independent', hasNightAction: true },
+  // ── Town ──
+  Townsperson: {
+    alignment: 'Town', nightAction: null, winCondition: 'team',
+  },
+  Doctor: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'protect', priority: 40, blockable: true, redirectable: true,
+      selfTargetable: true, selfTargetCooldown: 1,
+    },
+  },
+  Detective: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'investigate', priority: 30, blockable: true, redirectable: true,
+      investigationType: 'alignment',
+    },
+  },
+  Vigilante: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'kill', priority: 50, blockable: true, redirectable: true,
+    },
+  },
+  Escort: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'roleblock', priority: 10, blockable: false, redirectable: true,
+    },
+  },
+  Bodyguard: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'guard', priority: 40, blockable: true, redirectable: true,
+      selfTargetable: false,
+    },
+  },
+  Tracker: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'track', priority: 30, blockable: true, redirectable: true,
+    },
+  },
+  Lookout: {
+    alignment: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'lookout', priority: 30, blockable: true, redirectable: true,
+    },
+  },
+  Veteran: {
+    alignment: 'Town', winCondition: 'team',
+    immunities: ['roleblock'],
+    nightAction: {
+      type: 'alert', priority: 50, blockable: false, redirectable: false,
+      targetRequired: false, usesPerGame: 3,
+    },
+  },
+
+  // ── Mafia ──
+  Mafia: {
+    alignment: 'Mafia', winCondition: 'team',
+    nightAction: {
+      type: 'kill', priority: 50, blockable: true, redirectable: true,
+      mafiaShared: true,
+    },
+  },
+  Godfather: {
+    alignment: 'Mafia', appearsAs: 'Town', winCondition: 'team',
+    nightAction: {
+      type: 'kill', priority: 50, blockable: true, redirectable: true,
+      mafiaShared: true,
+    },
+  },
+  Consort: {
+    alignment: 'Mafia', winCondition: 'team',
+    nightAction: {
+      type: 'roleblock', priority: 10, blockable: false, redirectable: true,
+    },
+  },
+  Consigliere: {
+    alignment: 'Mafia', winCondition: 'team',
+    nightAction: {
+      type: 'investigate', priority: 30, blockable: true, redirectable: true,
+      investigationType: 'exactRole',
+    },
+  },
+  Janitor: {
+    alignment: 'Mafia', winCondition: 'team',
+    nightAction: {
+      type: 'clean', priority: 60, blockable: true, redirectable: false,
+      usesPerGame: 3,
+    },
+  },
+  Framer: {
+    alignment: 'Mafia', winCondition: 'team',
+    nightAction: {
+      type: 'frame', priority: 25, blockable: true, redirectable: true,
+    },
+  },
+
+  // ── Independent ──
+  Jester: {
+    alignment: 'Independent', nightAction: null, winCondition: 'lynched',
+  },
+  'Serial Killer': {
+    alignment: 'Independent', appearsAs: 'Mafia', winCondition: 'lastStanding',
+    immunities: ['roleblock'],
+    nightAction: {
+      type: 'kill', priority: 50, blockable: false, redirectable: true,
+    },
+  },
+  Witch: {
+    alignment: 'Independent', winCondition: 'survive',
+    nightAction: {
+      type: 'redirect', priority: 20, blockable: true, redirectable: false,
+      needsSecondTarget: true, usesPerGame: 1,
+    },
+  },
+  Arsonist: {
+    alignment: 'Independent', winCondition: 'lastStanding',
+    immunities: ['roleblock'],
+    nightAction: {
+      type: 'douse', priority: 50, blockable: true, redirectable: true,
+      selfTargetable: true,
+    },
+  },
+  Survivor: {
+    alignment: 'Independent', winCondition: 'survive',
+    nightAction: {
+      type: 'vest', priority: 40, blockable: false, redirectable: false,
+      targetRequired: false, usesPerGame: 4,
+    },
+  },
+  Executioner: {
+    alignment: 'Independent', nightAction: null, winCondition: 'targetLynched',
+  },
 };
 
-// ── In-memory rooms ────────────────────────────────────────────────────────
+// ── In-memory rooms ────────────────────────────────────────────────────
 
 const rooms = new Map();
 
@@ -47,24 +179,31 @@ function createRoom(hostSocketId, narratorConfig) {
     narratorConfig: narratorConfig || {
       drama: 50, humor: 30, verbosity: 50, violence: 30, customNote: '',
     },
+    // Night state
     mafiaVotes: new Map(),
     nightActions: new Map(),
     readyPlayers: new Set(),
+    // Day state
     votes: new Map(),
     lockedVotes: new Set(),
+    // Narration
     history: [],
     gameLog: [],
     ttsEnabled: false,
     narratorVoice: 'en-US-GuyNeural',
     mafiaChat: [],
-    witchUsed: false,
-    lastDoctorSelfProtect: null,
+    // Ability tracking (data-driven)
+    abilityUses: new Map(),          // playerName → remaining uses
+    selfTargetedLastNight: new Set(), // players who self-targeted last night
+    dousedPlayers: new Map(),         // arsonistName → Set<targetName>
+    executionerTargets: new Map(),    // executionerName → targetName
+    nightNumber: 0,
   };
   rooms.set(code, room);
   return room;
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
+// ── Helpers ────────────────────────────────────────────────────────────
 
 function getAlivePlayers(room) {
   return [...room.players.values()].filter(p => p.alive);
@@ -78,9 +217,15 @@ function getPlayerByName(room, name) {
   return [...room.players.values()].find(p => p.name === name) || null;
 }
 
-function getMafiaPlayers(room) {
+function getMafiaKillers(room) {
   return [...room.players.values()].filter(
-    p => p.alive && (p.role === 'Mafia' || p.role === 'Godfather')
+    p => p.alive && ROLES[p.role]?.nightAction?.mafiaShared
+  );
+}
+
+function getMafiaMembers(room) {
+  return [...room.players.values()].filter(
+    p => p.alive && ROLES[p.role]?.alignment === 'Mafia'
   );
 }
 
@@ -102,143 +247,359 @@ function rolePoolSummary(pool) {
   return pool.filter(r => r.count > 0).map(r => `${r.count} ${r.role}`).join(', ');
 }
 
-// ── Role Assignment ────────────────────────────────────────────────────────
+function getAbilityText(role) {
+  const def = ROLES[role];
+  if (!def) return 'Unknown role.';
+  const na = def.nightAction;
+  if (!na) return 'No special ability. Vote during the day.';
+
+  // Build ability text from config
+  const parts = [];
+  if (na.mafiaShared) parts.push('Vote with your partners to kill one player each night.');
+  else if (na.type === 'kill') parts.push('Kill one player per night.');
+  else if (na.type === 'protect') parts.push('Protect one player per night from being killed.');
+  else if (na.type === 'investigate') {
+    parts.push(na.investigationType === 'exactRole'
+      ? 'Investigate one player per night to learn their exact role.'
+      : 'Investigate one player per night to learn their alignment.');
+  }
+  else if (na.type === 'roleblock') parts.push('Role-block one player per night, preventing their action.');
+  else if (na.type === 'redirect') parts.push('Redirect a player\'s action to a different target.');
+  else if (na.type === 'guard') parts.push('Guard one player. If attacked, you and the attacker die.');
+  else if (na.type === 'track') parts.push('Follow a player to learn who they visited.');
+  else if (na.type === 'lookout') parts.push('Watch a player to see who visited them.');
+  else if (na.type === 'frame') parts.push('Frame a player to appear guilty to investigators.');
+  else if (na.type === 'clean') parts.push('If your target dies tonight, their role is hidden.');
+  else if (na.type === 'douse') parts.push('Douse a player, or ignite all doused players.');
+  else if (na.type === 'alert') parts.push('Go on alert — kill anyone who visits you.');
+  else if (na.type === 'vest') parts.push('Protect yourself from death tonight.');
+
+  if (na.usesPerGame) parts.push(`(${na.usesPerGame} uses)`);
+  if (na.selfTargetCooldown) parts.push('Cannot self-protect two nights in a row.');
+  if (def.appearsAs) parts.push(`Appears as "${def.appearsAs}" to investigators.`);
+  if (def.immunities?.includes('roleblock')) parts.push('Immune to role-blocks.');
+
+  return parts.join(' ');
+}
+
+// ── Role Assignment ────────────────────────────────────────────────────
 
 function assignRoles(room) {
   const roles = [];
   for (const entry of room.rolePool) {
     for (let i = 0; i < entry.count; i++) roles.push(entry.role);
   }
-  // Shuffle (Fisher-Yates)
+  // Fisher-Yates shuffle
   for (let i = roles.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [roles[i], roles[j]] = [roles[j], roles[i]];
   }
   const players = [...room.players.values()];
   players.forEach((p, idx) => { p.role = roles[idx]; });
+
+  // Initialize ability use tracking
+  room.abilityUses.clear();
+  room.dousedPlayers.clear();
+  room.executionerTargets.clear();
+  room.selfTargetedLastNight.clear();
+  room.nightNumber = 0;
+
+  for (const p of players) {
+    const def = ROLES[p.role];
+    if (def?.nightAction?.usesPerGame) {
+      room.abilityUses.set(p.name, def.nightAction.usesPerGame);
+    }
+    // Executioner: assign a random Town target
+    if (def?.winCondition === 'targetLynched') {
+      const townPlayers = players.filter(
+        t => t.name !== p.name && ROLES[t.role]?.alignment === 'Town' && t.role !== 'Townsperson'
+      );
+      if (townPlayers.length > 0) {
+        const target = townPlayers[Math.floor(Math.random() * townPlayers.length)];
+        room.executionerTargets.set(p.name, target.name);
+      } else {
+        // No valid target — become Jester instead
+        p.role = 'Jester';
+      }
+    }
+  }
 }
 
-// ── Night Resolution ───────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+// NIGHT RESOLUTION ENGINE
+// ═══════════════════════════════════════════════════════════════════════
+// Processes all night actions using role config data. The engine never
+// checks role names — only nightAction.type, priority, and flags.
+// To support a new ActionType: add a handler in the matching phase.
+// ═══════════════════════════════════════════════════════════════════════
 
 function resolveNight(room) {
-  const results = { deaths: [], protectedPlayer: null, investigations: [], events: [] };
-  const alive = getAlivePlayers(room);
-  const actions = new Map(room.nightActions);
+  const results = {
+    deaths: [],
+    protectedPlayers: [],
+    investigations: [],
+    tracks: [],
+    lookouts: [],
+    events: [],
+    cleanedRoles: new Set(),
+  };
 
-  // 1. Escort role-blocks
-  let blockedPlayers = new Set();
-  for (const [playerName, action] of actions) {
+  // Collect all individual actions into a unified list
+  const actions = [];
+  for (const [playerName, actionData] of room.nightActions) {
     const player = getPlayerByName(room, playerName);
-    if (player && player.role === 'Escort' && action.action === 'roleblock') {
-      blockedPlayers.add(action.target);
-      results.events.push(`${playerName} (Escort) role-blocked ${action.target}.`);
-    }
+    if (!player || !player.alive) continue;
+    const roleDef = ROLES[player.role];
+    if (!roleDef?.nightAction) continue;
+    actions.push({
+      playerName,
+      role: player.role,
+      type: roleDef.nightAction.type,
+      target: actionData.target,
+      redirectTarget: actionData.redirectTarget,
+    });
   }
 
-  // 2. Witch redirect (once per game)
-  let redirects = new Map();
-  if (!room.witchUsed) {
-    for (const [playerName, action] of actions) {
-      const player = getPlayerByName(room, playerName);
-      if (player && player.role === 'Witch' && action.action === 'redirect' && !blockedPlayers.has(playerName)) {
-        if (action.target && action.redirectTarget) {
-          redirects.set(action.target, action.redirectTarget);
-          room.witchUsed = true;
-          results.events.push(`${playerName} (Witch) redirected ${action.target}'s action to ${action.redirectTarget}.`);
+  // ── Phase 1: Roleblocks (priority 10) ──
+  const blocked = new Set();
+  for (const action of actions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.type !== 'roleblock') continue;
+    blocked.add(action.target);
+    results.events.push(`${action.playerName} (${action.role}) role-blocked ${action.target}.`);
+  }
+
+  // Filter out blocked actions (respect immunities)
+  const activeActions = actions.filter(a => {
+    if (!blocked.has(a.playerName)) return true;
+    const def = ROLES[a.role];
+    // Immune to roleblock?
+    if (def?.immunities?.includes('roleblock')) return true;
+    // Action not blockable?
+    if (!def?.nightAction?.blockable) return true;
+    results.events.push(`${a.playerName} (${a.role}) was role-blocked.`);
+    return false;
+  });
+
+  // ── Phase 2: Redirects (priority 20) ──
+  const redirectMap = new Map();
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.type !== 'redirect') continue;
+    if (!action.target || !action.redirectTarget) continue;
+    // Check uses
+    if (room.abilityUses.has(action.playerName) && room.abilityUses.get(action.playerName) <= 0) continue;
+    redirectMap.set(action.target, action.redirectTarget);
+    results.events.push(
+      `${action.playerName} (${action.role}) redirected ${action.target}'s action to ${action.redirectTarget}.`
+    );
+  }
+
+  function effectiveTarget(playerName, originalTarget) {
+    return redirectMap.has(playerName) ? redirectMap.get(playerName) : originalTarget;
+  }
+
+  // ── Phase 3: Frames (priority 25) ──
+  const framedPlayers = new Set();
+  for (const action of activeActions) {
+    if (ROLES[action.role]?.nightAction?.type !== 'frame') continue;
+    const target = effectiveTarget(action.playerName, action.target);
+    framedPlayers.add(target);
+    results.events.push(`${action.playerName} (${action.role}) framed ${target}.`);
+  }
+
+  // ── Phase 4: Information gathering (priority 30) ──
+
+  // Investigations
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.type !== 'investigate') continue;
+    const target = effectiveTarget(action.playerName, action.target);
+    const targetPlayer = getPlayerByName(room, target);
+    if (!targetPlayer || !targetPlayer.alive) continue;
+    const targetDef = ROLES[targetPlayer.role];
+
+    let result;
+    if (roleDef.nightAction.investigationType === 'exactRole') {
+      result = targetPlayer.role;
+    } else {
+      // Alignment investigation
+      result = targetDef?.appearsAs || targetDef?.alignment || 'Town';
+      if (framedPlayers.has(target)) result = 'Mafia';
+    }
+    results.investigations.push({
+      investigator: action.playerName,
+      player: target,
+      result,
+      type: roleDef.nightAction.investigationType || 'alignment',
+    });
+    results.events.push(`${action.playerName} (${action.role}) investigated ${target}: ${result}.`);
+  }
+
+  // Trackers — learn who target visited
+  for (const action of activeActions) {
+    if (ROLES[action.role]?.nightAction?.type !== 'track') continue;
+    const target = effectiveTarget(action.playerName, action.target);
+    const trackedAction = activeActions.find(a => a.playerName === target);
+    const visited = trackedAction ? effectiveTarget(trackedAction.playerName, trackedAction.target) : null;
+    // Also check mafia votes
+    const mafiaVoteTarget = room.mafiaVotes.get(target);
+    const finalVisited = visited || mafiaVoteTarget || null;
+    results.tracks.push({ tracker: action.playerName, target, visited: finalVisited });
+    results.events.push(
+      `${action.playerName} (${action.role}) tracked ${target}: visited ${finalVisited || 'no one'}.`
+    );
+  }
+
+  // Lookouts — learn who visited target
+  for (const action of activeActions) {
+    if (ROLES[action.role]?.nightAction?.type !== 'lookout') continue;
+    const watchedPlayer = effectiveTarget(action.playerName, action.target);
+    const visitors = activeActions
+      .filter(a => a.playerName !== action.playerName && effectiveTarget(a.playerName, a.target) === watchedPlayer)
+      .map(a => a.playerName);
+    // Also check mafia voters who targeted this player
+    for (const [voter, target] of room.mafiaVotes) {
+      if (target === watchedPlayer && !visitors.includes(voter)) visitors.push(voter);
+    }
+    results.lookouts.push({ lookout: action.playerName, target: watchedPlayer, visitors });
+    results.events.push(
+      `${action.playerName} (${action.role}) watched ${watchedPlayer}: ${visitors.length > 0 ? visitors.join(', ') + ' visited.' : 'no visitors.'}`
+    );
+  }
+
+  // ── Phase 5: Protections (priority 40) ──
+  const protectedNames = new Set();
+  const guardedMap = new Map(); // guardedTarget → guardianName
+
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    const type = roleDef?.nightAction?.type;
+
+    if (type === 'protect') {
+      const target = effectiveTarget(action.playerName, action.target);
+      // Self-target cooldown
+      if (target === action.playerName && roleDef.nightAction.selfTargetCooldown) {
+        if (room.selfTargetedLastNight.has(action.playerName)) {
+          results.events.push(`${action.playerName} (${action.role}) couldn't self-protect (cooldown).`);
+          continue;
         }
       }
+      protectedNames.add(target);
+      results.protectedPlayers.push(target);
+      results.events.push(`${action.playerName} (${action.role}) protected ${target}.`);
+    }
+
+    if (type === 'guard') {
+      const target = effectiveTarget(action.playerName, action.target);
+      guardedMap.set(target, action.playerName);
+      protectedNames.add(target);
+      results.protectedPlayers.push(target);
+      results.events.push(`${action.playerName} (${action.role}) is guarding ${target}.`);
+    }
+
+    if (type === 'vest') {
+      protectedNames.add(action.playerName);
+      results.protectedPlayers.push(action.playerName);
+      results.events.push(`${action.playerName} (${action.role}) put on a vest.`);
     }
   }
 
-  function getEffectiveTarget(playerName, originalTarget) {
-    return redirects.has(playerName) ? redirects.get(playerName) : originalTarget;
+  // ── Phase 6: Kills (priority 50) ──
+  const killTargets = new Map(); // targetName → Set<attackerName>
+
+  function addKill(target, attacker) {
+    if (!killTargets.has(target)) killTargets.set(target, new Set());
+    killTargets.get(target).add(attacker);
   }
 
-  // 3. Detective investigates
-  for (const [playerName, action] of actions) {
-    const player = getPlayerByName(room, playerName);
-    if (player && player.role === 'Detective' && action.action === 'investigate' && !blockedPlayers.has(playerName)) {
-      const effectiveTarget = getEffectiveTarget(playerName, action.target);
-      const target = getPlayerByName(room, effectiveTarget);
-      if (target && target.alive) {
-        let result = ROLES[target.role]?.alignment || 'Town';
-        if (target.role === 'Godfather') result = 'Town';
-        if (target.role === 'Serial Killer') result = 'Mafia';
-        results.investigations.push({ player: effectiveTarget, result });
-        results.events.push(`${playerName} (Detective) investigated ${effectiveTarget}: ${result}.`);
+  // 6a. Mafia shared kill (vote resolution)
+  const mafiaTarget = resolveMafiaVote(room, blocked);
+  if (mafiaTarget) {
+    addKill(mafiaTarget, '__mafia__');
+    results.events.push(`Mafia targeted ${mafiaTarget}.`);
+  }
+
+  // 6b. Individual kills (Vigilante, Serial Killer, etc.)
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.type !== 'kill' || roleDef.nightAction.mafiaShared) continue;
+    const target = effectiveTarget(action.playerName, action.target);
+    addKill(target, action.playerName);
+    results.events.push(`${action.playerName} (${action.role}) targeted ${target}.`);
+  }
+
+  // 6c. Veteran alert — kill all visitors
+  for (const action of activeActions) {
+    if (ROLES[action.role]?.nightAction?.type !== 'alert') continue;
+    const vetName = action.playerName;
+    // Find all visitors (actions targeting the Veteran)
+    const visitors = activeActions
+      .filter(a => a.playerName !== vetName && effectiveTarget(a.playerName, a.target) === vetName)
+      .map(a => a.playerName);
+    // Also check mafia voters targeting the Veteran
+    for (const [voter, target] of room.mafiaVotes) {
+      if (target === vetName && !visitors.includes(voter)) visitors.push(voter);
+    }
+    for (const visitor of visitors) {
+      addKill(visitor, vetName);
+      results.events.push(`${vetName} (Veteran) killed visitor ${visitor}.`);
+    }
+  }
+
+  // 6d. Arsonist douse/ignite
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.type !== 'douse') continue;
+
+    if (action.target === action.playerName) {
+      // Self-target = IGNITE all doused players
+      const doused = room.dousedPlayers.get(action.playerName) || new Set();
+      for (const target of doused) {
+        const p = getPlayerByName(room, target);
+        if (p && p.alive) {
+          addKill(target, action.playerName);
+          results.events.push(`${action.playerName} (Arsonist) ignited ${target}.`);
+        }
       }
-    }
-  }
-
-  // 4. Doctor protects
-  let protectedName = null;
-  for (const [playerName, action] of actions) {
-    const player = getPlayerByName(room, playerName);
-    if (player && player.role === 'Doctor' && action.action === 'protect' && !blockedPlayers.has(playerName)) {
-      const effectiveTarget = getEffectiveTarget(playerName, action.target);
-      // Can't self-protect two nights in a row
-      if (effectiveTarget === playerName && room.lastDoctorSelfProtect === playerName) {
-        results.events.push(`${playerName} (Doctor) tried to self-protect but couldn't (consecutive).`);
-      } else {
-        protectedName = effectiveTarget;
-        results.protectedPlayer = effectiveTarget;
-        if (effectiveTarget === playerName) room.lastDoctorSelfProtect = playerName;
-        else room.lastDoctorSelfProtect = null;
-        results.events.push(`${playerName} (Doctor) protected ${effectiveTarget}.`);
+      doused.clear();
+    } else {
+      // Douse target
+      const target = effectiveTarget(action.playerName, action.target);
+      if (!room.dousedPlayers.has(action.playerName)) {
+        room.dousedPlayers.set(action.playerName, new Set());
       }
+      room.dousedPlayers.get(action.playerName).add(target);
+      results.events.push(`${action.playerName} (Arsonist) doused ${target}.`);
     }
   }
 
-  // 5. Mafia kill (majority vote)
-  const mafiaVoteCounts = new Map();
-  for (const [, target] of room.mafiaVotes) {
-    mafiaVoteCounts.set(target, (mafiaVoteCounts.get(target) || 0) + 1);
-  }
-  let mafiaTarget = null;
-  let maxVotes = 0;
-  const ties = [];
-  for (const [target, count] of mafiaVoteCounts) {
-    if (count > maxVotes) { maxVotes = count; mafiaTarget = target; ties.length = 0; ties.push(target); }
-    else if (count === maxVotes) { ties.push(target); }
-  }
-  if (ties.length > 1) mafiaTarget = ties[Math.floor(Math.random() * ties.length)];
+  // ── Phase 7: Apply deaths ──
+  for (const [target, attackers] of killTargets) {
+    if (protectedNames.has(target)) {
+      results.events.push(`${target} was saved!`);
 
-  // Check if any mafia member is blocked
-  const mafiaBlocked = getMafiaPlayers(room).every(p => blockedPlayers.has(p.name));
-  if (mafiaBlocked) {
-    mafiaTarget = null;
-    results.events.push('Mafia was role-blocked and couldn\'t kill anyone.');
-  }
+      // Bodyguard: guardian dies, one attacker dies
+      if (guardedMap.has(target)) {
+        const guardian = guardedMap.get(target);
+        const guardianPlayer = getPlayerByName(room, guardian);
+        if (guardianPlayer && guardianPlayer.alive) {
+          guardianPlayer.alive = false;
+          results.deaths.push(guardian);
+          results.events.push(`${guardian} (Bodyguard) died protecting ${target}.`);
 
-  // 6. Vigilante kills
-  let vigiTarget = null;
-  for (const [playerName, action] of actions) {
-    const player = getPlayerByName(room, playerName);
-    if (player && player.role === 'Vigilante' && action.action === 'shoot' && !blockedPlayers.has(playerName)) {
-      vigiTarget = getEffectiveTarget(playerName, action.target);
-      results.events.push(`${playerName} (Vigilante) shot at ${vigiTarget}.`);
-    }
-  }
-
-  // 7. Serial Killer kills
-  let skTarget = null;
-  for (const [playerName, action] of actions) {
-    const player = getPlayerByName(room, playerName);
-    if (player && player.role === 'Serial Killer' && action.action === 'kill' && !blockedPlayers.has(playerName)) {
-      skTarget = getEffectiveTarget(playerName, action.target);
-      results.events.push(`${playerName} (Serial Killer) attacked ${skTarget}.`);
-    }
-  }
-
-  // 8. Apply protections and determine deaths
-  const killTargets = new Set();
-  if (mafiaTarget) killTargets.add(mafiaTarget);
-  if (vigiTarget) killTargets.add(vigiTarget);
-  if (skTarget) killTargets.add(skTarget);
-
-  for (const target of killTargets) {
-    if (target === protectedName) {
-      results.events.push(`${target} was saved by the Doctor!`);
+          // Kill one attacker (not the abstract mafia — pick a mafia killer if mafia)
+          const firstAttacker = [...attackers][0];
+          if (firstAttacker && firstAttacker !== '__mafia__') {
+            const attackerPlayer = getPlayerByName(room, firstAttacker);
+            if (attackerPlayer && attackerPlayer.alive) {
+              attackerPlayer.alive = false;
+              results.deaths.push(firstAttacker);
+              results.events.push(`${firstAttacker} was killed by the Bodyguard.`);
+            }
+          }
+        }
+      }
     } else {
       const targetPlayer = getPlayerByName(room, target);
       if (targetPlayer && targetPlayer.alive) {
@@ -248,15 +609,73 @@ function resolveNight(room) {
     }
   }
 
+  // ── Phase 8: Janitor cleanup ──
+  for (const action of activeActions) {
+    if (ROLES[action.role]?.nightAction?.type !== 'clean') continue;
+    const target = effectiveTarget(action.playerName, action.target);
+    if (results.deaths.includes(target)) {
+      results.cleanedRoles.add(target);
+      results.events.push(`${action.playerName} (Janitor) cleaned ${target}'s role.`);
+    }
+  }
+
+  // ── Update tracking state ──
+  // Self-target tracking for cooldowns
+  const selfTargetedThisNight = new Set();
+  for (const action of activeActions) {
+    const roleDef = ROLES[action.role];
+    if (roleDef?.nightAction?.selfTargetCooldown) {
+      const target = effectiveTarget(action.playerName, action.target);
+      if (target === action.playerName) selfTargetedThisNight.add(action.playerName);
+    }
+  }
+  room.selfTargetedLastNight = selfTargetedThisNight;
+
+  // Executioner: if target dies at night, Executioner becomes Jester
+  for (const [execName, targetName] of room.executionerTargets) {
+    if (results.deaths.includes(targetName)) {
+      const exec = getPlayerByName(room, execName);
+      if (exec && exec.alive) {
+        exec.role = 'Jester';
+        results.events.push(`${execName}'s target died. They became a Jester.`);
+      }
+      room.executionerTargets.delete(execName);
+    }
+  }
+
   // Clear night state
   room.mafiaVotes.clear();
   room.nightActions.clear();
   room.readyPlayers.clear();
+  room.nightNumber++;
 
   return results;
 }
 
-// ── Day Vote Resolution ────────────────────────────────────────────────────
+// ── Mafia vote resolution ──
+
+function resolveMafiaVote(room, blocked) {
+  // Check if all mafia killers are blocked
+  const killers = getMafiaKillers(room);
+  const allBlocked = killers.length > 0 && killers.every(p => blocked.has(p.name));
+  if (allBlocked) return null;
+
+  const voteCounts = new Map();
+  for (const [, target] of room.mafiaVotes) {
+    voteCounts.set(target, (voteCounts.get(target) || 0) + 1);
+  }
+  let maxVotes = 0;
+  let mafiaTarget = null;
+  const ties = [];
+  for (const [target, count] of voteCounts) {
+    if (count > maxVotes) { maxVotes = count; mafiaTarget = target; ties.length = 0; ties.push(target); }
+    else if (count === maxVotes) { ties.push(target); }
+  }
+  if (ties.length > 1) mafiaTarget = ties[Math.floor(Math.random() * ties.length)];
+  return mafiaTarget;
+}
+
+// ── Day Vote Resolution ────────────────────────────────────────────────
 
 function resolveDayVote(room) {
   const voteCounts = new Map();
@@ -275,37 +694,64 @@ function resolveDayVote(room) {
   const aliveCount = getAlivePlayers(room).length;
   const majority = Math.floor(aliveCount / 2) + 1;
 
-  // Majority required for lynch, skip wins ties or if no majority
   if (ties.length > 1 || maxVotes < majority || lynchTarget === 'skip') {
-    return { lynched: null, role: null, jesterWin: false };
+    return { lynched: null, role: null, jesterWin: false, executionerWin: null };
   }
 
   const player = getPlayerByName(room, lynchTarget);
   if (player) {
     player.alive = false;
-    const jesterWin = player.role === 'Jester';
-    return { lynched: lynchTarget, role: player.role, jesterWin };
+    const jesterWin = ROLES[player.role]?.winCondition === 'lynched';
+
+    // Check if any Executioner wins
+    let executionerWin = null;
+    for (const [execName, targetName] of room.executionerTargets) {
+      if (targetName === lynchTarget) {
+        const exec = getPlayerByName(room, execName);
+        if (exec && exec.alive) executionerWin = execName;
+      }
+    }
+
+    return { lynched: lynchTarget, role: player.role, jesterWin, executionerWin };
   }
 
-  return { lynched: null, role: null, jesterWin: false };
+  return { lynched: null, role: null, jesterWin: false, executionerWin: null };
 }
 
-// ── Win Condition Check ────────────────────────────────────────────────────
+// ── Win Condition Check ────────────────────────────────────────────────
 
 function checkWinCondition(room) {
   const alive = getAlivePlayers(room);
   const mafia = alive.filter(p => ROLES[p.role]?.alignment === 'Mafia');
   const town = alive.filter(p => ROLES[p.role]?.alignment === 'Town');
-  const sk = alive.filter(p => p.role === 'Serial Killer');
+  const threats = alive.filter(p => {
+    const wc = ROLES[p.role]?.winCondition;
+    return wc === 'lastStanding'; // SK, Arsonist
+  });
 
-  if (mafia.length === 0 && sk.length === 0) return 'Town';
-  if (mafia.length >= town.length + sk.length) return 'Mafia';
-  if (sk.length > 0 && alive.length === 1 && sk.length === 1) return 'Serial Killer';
+  // Town wins: all mafia and independent threats eliminated
+  if (mafia.length === 0 && threats.length === 0) return 'Town';
+
+  // Mafia wins: outnumber everyone else
+  const nonMafia = alive.filter(p => ROLES[p.role]?.alignment !== 'Mafia');
+  if (mafia.length >= nonMafia.length && mafia.length > 0) return 'Mafia';
+
+  // Last-standing independents: if only one left
+  if (alive.length === 1 && threats.length === 1) {
+    return alive[0].role; // "Serial Killer" or "Arsonist"
+  }
 
   return null;
 }
 
-// ── Claude Narration ───────────────────────────────────────────────────────
+// Survivors who are still alive at game end win alongside the main winner
+function getSurvivors(room) {
+  return [...room.players.values()].filter(
+    p => p.alive && ROLES[p.role]?.winCondition === 'survive'
+  ).map(p => p.name);
+}
+
+// ── Claude Narration ───────────────────────────────────────────────────
 
 let anthropic = null;
 try {
@@ -355,7 +801,7 @@ Keep your narration concise — a few sentences to a short paragraph. Do not use
   }
 }
 
-// ── TTS ────────────────────────────────────────────────────────────────────
+// ── TTS ────────────────────────────────────────────────────────────────
 
 async function synthesizeTTS(text, voice) {
   try {
@@ -381,14 +827,14 @@ async function narrateWithTTS(io, room, narrativeText) {
   io.to(room.code).emit('narration', { text: narrativeText, audio });
 }
 
-// ── Socket Handlers ────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+// SOCKET HANDLERS
+// ═══════════════════════════════════════════════════════════════════════
 
 app.prepare().then(() => {
   const server = express();
   const httpServer = http.createServer(server);
   const io = new Server(httpServer, { cors: { origin: '*' } });
-
-  // ── Socket.io ──
 
   io.on('connection', (socket) => {
     let currentRoom = null;
@@ -407,7 +853,6 @@ app.prepare().then(() => {
       const room = rooms.get(code?.toUpperCase());
       if (!room) return socket.emit('error', { message: 'Room not found' });
       if (room.phase !== 'lobby') {
-        // Check if reconnecting
         const existing = [...room.players.values()].find(p => p.name === playerName);
         if (!existing) return socket.emit('error', { message: 'Game already in progress' });
         existing.id = socket.id;
@@ -415,14 +860,18 @@ app.prepare().then(() => {
         currentRoom = code.toUpperCase();
         currentPlayerName = playerName;
         socket.join(room.code);
+
+        const roleDef = ROLES[existing.role];
         socket.emit('rejoin-state', {
           phase: room.phase,
           yourRole: existing.role,
-          yourAlignment: ROLES[existing.role]?.alignment,
+          yourAlignment: roleDef?.alignment,
           yourAbility: getAbilityText(existing.role),
           alivePlayers: getAlivePlayerNames(room),
           roles: room.rolePool,
           alive: existing.alive,
+          executionerTarget: room.executionerTargets.get(playerName) || null,
+          abilityUsesLeft: room.abilityUses.get(playerName) ?? null,
         });
         io.to(room.code).emit('lobby-update', lobbyPayload(room));
         return;
@@ -433,11 +882,7 @@ app.prepare().then(() => {
       }
 
       room.players.set(socket.id, {
-        id: socket.id,
-        name: playerName,
-        role: '',
-        alive: true,
-        connected: true,
+        id: socket.id, name: playerName, role: '', alive: true, connected: true,
       });
       currentRoom = code.toUpperCase();
       currentPlayerName = playerName;
@@ -459,14 +904,18 @@ app.prepare().then(() => {
       currentRoom = code.toUpperCase();
       currentPlayerName = playerName;
       socket.join(room.code);
+
+      const roleDef = ROLES[player.role];
       socket.emit('rejoin-state', {
         phase: room.phase,
         yourRole: player.role,
-        yourAlignment: ROLES[player.role]?.alignment,
+        yourAlignment: roleDef?.alignment,
         yourAbility: getAbilityText(player.role),
         alivePlayers: getAlivePlayerNames(room),
         roles: room.rolePool,
         alive: player.alive,
+        executionerTarget: room.executionerTargets.get(playerName) || null,
+        abilityUsesLeft: room.abilityUses.get(playerName) ?? null,
       });
       io.to(room.code).emit('lobby-update', lobbyPayload(room));
     });
@@ -508,35 +957,35 @@ app.prepare().then(() => {
       assignRoles(room);
       room.phase = 'role_reveal';
 
-      // Send each player their role privately
       for (const [sid, player] of room.players) {
+        const roleDef = ROLES[player.role];
         io.to(sid).emit('game-start', {
           roles: room.rolePool,
           yourRole: player.role,
-          yourAlignment: ROLES[player.role]?.alignment || 'Town',
+          yourAlignment: roleDef?.alignment || 'Town',
           yourAbility: getAbilityText(player.role),
           alivePlayers: getAlivePlayerNames(room),
+          executionerTarget: room.executionerTargets.get(player.name) || null,
+          abilityUsesLeft: room.abilityUses.get(player.name) ?? null,
         });
-        // Tell mafia who their partners are
-        if (ROLES[player.role]?.alignment === 'Mafia') {
-          const partners = getMafiaPlayers(room).filter(p => p.name !== player.name).map(p => p.name);
+        // Tell mafia members who their partners are
+        if (roleDef?.alignment === 'Mafia') {
+          const partners = getMafiaMembers(room)
+            .filter(p => p.name !== player.name)
+            .map(p => p.name);
           io.to(sid).emit('mafia-partners', { partners });
         }
       }
 
       room.gameLog.push('Game started. Roles assigned.');
 
-      // Generate narration for game start
       const narration = await generateNarration(room,
         `The game begins with ${room.players.size} players. Roles in play: ${rolePoolSummary(room.rolePool)}. Set the scene and build suspense.`
       );
       await narrateWithTTS(io, room, narration);
 
-      // Auto-advance to night after a delay
       setTimeout(() => {
-        if (room.phase === 'role_reveal') {
-          startNight(io, room);
-        }
+        if (room.phase === 'role_reveal') startNight(io, room);
       }, 15000);
     });
 
@@ -548,7 +997,6 @@ app.prepare().then(() => {
       const aliveCount = getAlivePlayers(room).length;
       io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total: aliveCount });
 
-      // Auto-advance when all ready
       if (room.readyPlayers.size >= aliveCount) {
         if (room.phase === 'role_reveal') startNight(io, room);
         else if (room.phase === 'day_discuss') startDayVote(io, room);
@@ -570,10 +1018,22 @@ app.prepare().then(() => {
       const player = getPlayerByName(room, currentPlayerName);
       if (!player || !player.alive) return;
 
-      if (player.role === 'Mafia' || player.role === 'Godfather') {
+      const roleDef = ROLES[player.role];
+      if (!roleDef?.nightAction) return;
+
+      // Check ability uses
+      if (room.abilityUses.has(currentPlayerName)) {
+        const remaining = room.abilityUses.get(currentPlayerName);
+        if (remaining <= 0) return; // No uses left
+        room.abilityUses.set(currentPlayerName, remaining - 1);
+        // Notify player of remaining uses
+        socket.emit('ability-uses-update', { remaining: remaining - 1 });
+      }
+
+      if (roleDef.nightAction.mafiaShared) {
+        // Mafia shared kill vote
         room.mafiaVotes.set(currentPlayerName, target);
-        // Notify mafia of vote
-        const mafiaPlayers = getMafiaPlayers(room);
+        const mafiaPlayers = getMafiaMembers(room);
         const voteStatus = Object.fromEntries(room.mafiaVotes);
         mafiaPlayers.forEach(mp => io.to(mp.id).emit('mafia-vote-update', voteStatus));
       } else {
@@ -582,9 +1042,12 @@ app.prepare().then(() => {
 
       room.readyPlayers.add(currentPlayerName);
       const playersWithActions = getAlivePlayers(room).filter(
-        p => ROLES[p.role]?.hasNightAction
+        p => ROLES[p.role]?.nightAction !== null
       );
-      io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total: playersWithActions.length });
+      io.to(room.code).emit('ready-count', {
+        ready: room.readyPlayers.size,
+        total: playersWithActions.length,
+      });
 
       if (room.readyPlayers.size >= playersWithActions.length) {
         resolveAndAdvanceNight(io, room);
@@ -599,7 +1062,7 @@ app.prepare().then(() => {
       if (!player || ROLES[player.role]?.alignment !== 'Mafia') return;
       const msg = { from: currentPlayerName, message, timestamp: Date.now() };
       room.mafiaChat.push(msg);
-      getMafiaPlayers(room).forEach(mp => io.to(mp.id).emit('mafia-chat-msg', msg));
+      getMafiaMembers(room).forEach(mp => io.to(mp.id).emit('mafia-chat-msg', msg));
     });
 
     // ── Day Voting ──
@@ -652,7 +1115,6 @@ app.prepare().then(() => {
       if (player) player.connected = false;
       io.to(room.code).emit('lobby-update', lobbyPayload(room));
 
-      // Clean up empty rooms
       const connectedCount = [...room.players.values()].filter(p => p.connected).length;
       if (connectedCount === 0 && room.phase === 'lobby') {
         rooms.delete(currentRoom);
@@ -660,7 +1122,7 @@ app.prepare().then(() => {
     });
   });
 
-  // ── Phase Transitions ──
+  // ── Phase Transitions ──────────────────────────────────────────────
 
   function startNight(io, room) {
     room.phase = 'night';
@@ -673,6 +1135,16 @@ app.prepare().then(() => {
       phase: 'night',
       alivePlayers: getAlivePlayerNames(room),
     });
+
+    // Send remaining ability uses to each player
+    for (const [sid, player] of room.players) {
+      if (room.abilityUses.has(player.name)) {
+        io.to(sid).emit('ability-uses-update', {
+          remaining: room.abilityUses.get(player.name),
+        });
+      }
+    }
+
     room.gameLog.push('Night falls.');
   }
 
@@ -682,33 +1154,65 @@ app.prepare().then(() => {
     const deathDescriptions = results.deaths.length > 0
       ? results.deaths.map(d => {
         const p = getPlayerByName(room, d) || [...room.players.values()].find(pl => pl.name === d);
-        return `${d} was killed (they were a ${p?.role || 'unknown'})`;
+        const cleaned = results.cleanedRoles.has(d);
+        return cleaned
+          ? `${d} was killed (role hidden)`
+          : `${d} was killed (they were a ${p?.role || 'unknown'})`;
       }).join('. ')
       : 'No one died during the night';
 
     const eventDesc = [
       'The night is over.',
       deathDescriptions + '.',
-      results.protectedPlayer ? `The Doctor successfully saved someone.` : '',
-      results.events.filter(e => !e.includes('Detective')).join(' '),
+      results.protectedPlayers.length > 0 ? 'Someone was saved.' : '',
+      results.events.filter(e =>
+        !e.includes('investigated') && !e.includes('tracked') && !e.includes('watched')
+      ).join(' '),
     ].filter(Boolean).join(' ');
 
     room.gameLog.push(eventDesc);
 
     const narration = await generateNarration(room, eventDesc);
 
-    // Send night results
+    // Send night results to all
     io.to(room.code).emit('night-narration', {
       text: narration,
       audio: room.ttsEnabled ? await synthesizeTTS(narration, room.narratorVoice) : null,
       deaths: results.deaths,
+      cleanedRoles: [...results.cleanedRoles],
     });
 
-    // Send investigation results privately
+    // Send private results to investigators
     for (const inv of results.investigations) {
-      const detective = [...room.players.values()].find(p => p.role === 'Detective' && p.alive);
-      if (detective) {
-        io.to(detective.id).emit('investigation-result', inv);
+      const player = [...room.players.values()].find(p => p.name === inv.investigator && p.alive);
+      if (player) {
+        io.to(player.id).emit('investigation-result', {
+          player: inv.player,
+          result: inv.result,
+          type: inv.type,
+        });
+      }
+    }
+
+    // Send private results to trackers
+    for (const track of results.tracks) {
+      const player = [...room.players.values()].find(p => p.name === track.tracker && p.alive);
+      if (player) {
+        io.to(player.id).emit('track-result', {
+          target: track.target,
+          visited: track.visited,
+        });
+      }
+    }
+
+    // Send private results to lookouts
+    for (const look of results.lookouts) {
+      const player = [...room.players.values()].find(p => p.name === look.lookout && p.alive);
+      if (player) {
+        io.to(player.id).emit('lookout-result', {
+          target: look.target,
+          visitors: look.visitors,
+        });
       }
     }
 
@@ -755,6 +1259,7 @@ app.prepare().then(() => {
     if (result.lynched) {
       eventDesc = `The town has spoken. ${result.lynched} was lynched. They were a ${result.role}.`;
       if (result.jesterWin) eventDesc += ` The Jester has achieved their goal!`;
+      if (result.executionerWin) eventDesc += ` ${result.executionerWin} (Executioner) has achieved their goal!`;
     } else {
       eventDesc = 'The town could not reach a consensus. No one was lynched.';
     }
@@ -775,6 +1280,12 @@ app.prepare().then(() => {
       return;
     }
 
+    // Check Executioner win
+    if (result.executionerWin) {
+      endGame(io, room, `Executioner (${result.executionerWin})`);
+      return;
+    }
+
     // Check win condition
     const winner = checkWinCondition(room);
     if (winner) {
@@ -782,7 +1293,6 @@ app.prepare().then(() => {
       return;
     }
 
-    // Clear day state and start night
     room.votes.clear();
     room.lockedVotes.clear();
     room.readyPlayers.clear();
@@ -792,18 +1302,23 @@ app.prepare().then(() => {
 
   async function endGame(io, room, winner) {
     room.phase = 'game_over';
+    const survivors = getSurvivors(room);
     const allRoles = [...room.players.values()].map(p => ({
       name: p.name,
       role: p.role,
       alive: p.alive,
     }));
 
-    const eventDesc = `Game over! ${winner} wins! Final roles: ${allRoles.map(p => `${p.name} was ${p.role} (${p.alive ? 'alive' : 'dead'})`).join(', ')}.`;
-    room.gameLog.push(eventDesc);
+    const eventDesc = [
+      `Game over! ${winner} wins!`,
+      survivors.length > 0 ? `Survivors who also win: ${survivors.join(', ')}.` : '',
+      `Final roles: ${allRoles.map(p => `${p.name} was ${p.role} (${p.alive ? 'alive' : 'dead'})`).join(', ')}.`,
+    ].filter(Boolean).join(' ');
 
+    room.gameLog.push(eventDesc);
     const narration = await generateNarration(room, eventDesc);
 
-    io.to(room.code).emit('game-over', { winner, roles: allRoles });
+    io.to(room.code).emit('game-over', { winner, roles: allRoles, survivors });
     await narrateWithTTS(io, room, narration);
   }
 
@@ -815,21 +1330,3 @@ app.prepare().then(() => {
     console.log(`> MafiaBot running on http://localhost:${PORT}`);
   });
 });
-
-// ── Utility ──
-
-function getAbilityText(role) {
-  const abilities = {
-    Townsperson: 'No special ability. Vote during the day to find the Mafia.',
-    Mafia: 'Vote with your partners to kill one player each night.',
-    Doctor: 'Protect one player per night from being killed. Cannot self-protect two nights in a row.',
-    Detective: 'Investigate one player per night to learn their alignment (Town/Mafia/Independent).',
-    Godfather: 'Mafia leader. Vote to kill at night. You appear as "Town" to the Detective.',
-    Vigilante: 'Kill one player per night. Be careful — you might hit a fellow townsperson.',
-    Jester: 'You win if you get lynched during the day. Act suspicious!',
-    Escort: 'Role-block one player per night, preventing their night action.',
-    'Serial Killer': 'Kill one player per night independently. You appear as "Mafia" to the Detective.',
-    Witch: 'Once per game, redirect a player\'s night action to a different target.',
-  };
-  return abilities[role] || 'Unknown role.';
-}

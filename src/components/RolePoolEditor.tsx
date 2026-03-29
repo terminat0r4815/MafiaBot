@@ -1,7 +1,7 @@
 'use client';
 
 import { RolePoolEntry } from '@/lib/types';
-import { ALL_ROLES, ROLES } from '@/lib/roles';
+import { ROLES, TOWN_ROLES, MAFIA_ROLES, INDEPENDENT_ROLES } from '@/lib/roles';
 
 interface RolePoolEditorProps {
   rolePool: RolePoolEntry[];
@@ -9,6 +9,12 @@ interface RolePoolEditorProps {
   onChange: (pool: RolePoolEntry[]) => void;
   disabled?: boolean;
 }
+
+const SECTIONS = [
+  { label: 'Town', roles: TOWN_ROLES, color: 'var(--town-blue)' },
+  { label: 'Mafia', roles: MAFIA_ROLES, color: 'var(--mafia-red)' },
+  { label: 'Independent', roles: INDEPENDENT_ROLES, color: 'var(--independent-gold)' },
+];
 
 export default function RolePoolEditor({ rolePool, playerCount, onChange, disabled }: RolePoolEditorProps) {
   const total = rolePool.reduce((s, r) => s + r.count, 0);
@@ -32,14 +38,6 @@ export default function RolePoolEditor({ rolePool, playerCount, onChange, disabl
     onChange(newPool);
   }
 
-  const alignmentColor = (role: string) => {
-    const def = ROLES[role];
-    if (!def) return 'var(--text-primary)';
-    if (def.alignment === 'Mafia') return 'var(--mafia-red)';
-    if (def.alignment === 'Town') return 'var(--town-blue)';
-    return 'var(--independent-gold)';
-  };
-
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -54,46 +52,57 @@ export default function RolePoolEditor({ rolePool, playerCount, onChange, disabl
           </span>
         )}
       </div>
-      <div style={{ display: 'grid', gap: 6 }}>
-        {ALL_ROLES.map(role => {
-          const count = getCount(role);
-          const def = ROLES[role];
-          return (
-            <div key={role} style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              padding: '6px 10px', borderRadius: 'var(--radius)',
-              background: count > 0 ? 'var(--bg-hover)' : 'transparent',
-              border: `1px solid ${count > 0 ? 'var(--border-light)' : 'transparent'}`,
-            }}>
-              <div style={{ flex: 1 }}>
-                <span style={{ fontSize: 14, fontWeight: count > 0 ? 600 : 400 }}>{role}</span>
-                <span style={{ fontSize: 11, color: alignmentColor(role), marginLeft: 8 }}>
-                  {def?.alignment}
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  className="btn-outline"
-                  disabled={disabled || count === 0}
-                  onClick={() => setCount(role, count - 1)}
-                  style={{ padding: '2px 10px', fontSize: 16, lineHeight: 1 }}
-                >
-                  -
-                </button>
-                <span style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>{count}</span>
-                <button
-                  className="btn-outline"
-                  disabled={disabled}
-                  onClick={() => setCount(role, count + 1)}
-                  style={{ padding: '2px 10px', fontSize: 16, lineHeight: 1 }}
-                >
-                  +
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+
+      {SECTIONS.map(section => (
+        <div key={section.label} style={{ marginBottom: 12 }}>
+          <div style={{
+            fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+            letterSpacing: 1, color: section.color, marginBottom: 4, paddingLeft: 4,
+          }}>
+            {section.label}
+          </div>
+          <div style={{ display: 'grid', gap: 4 }}>
+            {section.roles.map(role => {
+              const count = getCount(role);
+              const def = ROLES[role];
+              return (
+                <div key={role} style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '5px 10px', borderRadius: 'var(--radius)',
+                  background: count > 0 ? 'var(--bg-hover)' : 'transparent',
+                  border: `1px solid ${count > 0 ? 'var(--border-light)' : 'transparent'}`,
+                }}>
+                  <div style={{ flex: 1 }}>
+                    <span style={{ fontSize: 13, fontWeight: count > 0 ? 600 : 400 }}>{role}</span>
+                    {def?.unique && (
+                      <span style={{ fontSize: 10, color: 'var(--text-muted)', marginLeft: 6 }}>unique</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      className="btn-outline"
+                      disabled={disabled || count === 0}
+                      onClick={() => setCount(role, count - 1)}
+                      style={{ padding: '2px 10px', fontSize: 16, lineHeight: 1 }}
+                    >
+                      -
+                    </button>
+                    <span style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>{count}</span>
+                    <button
+                      className="btn-outline"
+                      disabled={disabled || (def?.unique && count >= 1)}
+                      onClick={() => setCount(role, count + 1)}
+                      style={{ padding: '2px 10px', fontSize: 16, lineHeight: 1 }}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
