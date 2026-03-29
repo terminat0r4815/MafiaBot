@@ -122,12 +122,16 @@ function PlayPageInner() {
       setWitchRedirectTarget(null);
       setSelectedVote(null);
       setIsLocked(false);
-      setDeaths([]);
-      setLynchedPlayer(null);
-      setInvestigationResult(null);
-      setTrackResult(null);
-      setLookoutResult(null);
+      setVoteStatus({ locked: 0, total: ap.length, votes: {} as Record<string, string> });
       setReadyCount({ ready: 0, total: ap.length });
+      // Only clear deaths/lynch when entering night (preserve during day phases)
+      if (p === 'night') {
+        setDeaths([]);
+        setLynchedPlayer(null);
+        setInvestigationResult(null);
+        setTrackResult(null);
+        setLookoutResult(null);
+      }
     });
 
     s.on('ready-count', (data) => setReadyCount(data));

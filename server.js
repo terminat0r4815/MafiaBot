@@ -994,10 +994,10 @@ app.prepare().then(() => {
       const room = rooms.get(currentRoom);
       if (!room || !currentPlayerName) return;
       room.readyPlayers.add(currentPlayerName);
-      const aliveCount = getAlivePlayers(room).length;
-      io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total: aliveCount });
+      const total = getReadyTotal(room);
+      io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total });
 
-      if (room.readyPlayers.size >= aliveCount) {
+      if (room.readyPlayers.size >= total) {
         if (room.phase === 'role_reveal') startNight(io, room);
         else if (room.phase === 'day_discuss') startDayVote(io, room);
       }
@@ -1007,8 +1007,8 @@ app.prepare().then(() => {
       const room = rooms.get(currentRoom);
       if (!room || !currentPlayerName) return;
       room.readyPlayers.delete(currentPlayerName);
-      const aliveCount = getAlivePlayers(room).length;
-      io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total: aliveCount });
+      const total = getReadyTotal(room);
+      io.to(room.code).emit('ready-count', { ready: room.readyPlayers.size, total });
     });
 
     // ── Night Actions ──
@@ -1122,6 +1122,16 @@ app.prepare().then(() => {
     });
   });
 
+  // ── Helpers for phase logic ─────────────────────────────────────────
+
+  function getReadyTotal(room) {
+    if (room.phase === 'night') {
+      // During night, only count players with night actions
+      return getAlivePlayers(room).filter(p => ROLES[p.role]?.nightAction !== null).length;
+    }
+    return getAlivePlayers(room).length;
+  }
+
   // ── Phase Transitions ──────────────────────────────────────────────
 
   function startNight(io, room) {
@@ -1135,6 +1145,10 @@ app.prepare().then(() => {
       phase: 'night',
       alivePlayers: getAlivePlayerNames(room),
     });
+
+    // Broadcast correct ready count (only players with night actions)
+    const actionPlayerCount = getAlivePlayers(room).filter(p => ROLES[p.role]?.nightAction !== null).length;
+    io.to(room.code).emit('ready-count', { ready: 0, total: actionPlayerCount });
 
     // Send remaining ability uses to each player
     for (const [sid, player] of room.players) {
@@ -1240,6 +1254,8 @@ app.prepare().then(() => {
       phase: 'day_vote',
       alivePlayers: getAlivePlayerNames(room),
     });
+    // Broadcast clean vote status so clients reset
+    broadcastVoteStatus(io, room);
   }
 
   function broadcastVoteStatus(io, room) {
